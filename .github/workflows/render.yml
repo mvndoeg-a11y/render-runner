@@ -1,0 +1,68 @@
+name: heavy-render
+on:
+  workflow_dispatch:
+    inputs:
+      gib:
+        description: 'GB of RAM to allocate'
+        default: '8'
+      dur:
+        description: 'Seconds of 4K video to render'
+        default: '10'
+
+jobs:
+  heavy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Machine specs
+        run: |
+          echo "=== CPU ==="; nproc; lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core|Socket' || true
+          echo "=== MEMORY ==="; grep -E 'MemTotal|MemAvailable|SwapTotal' /proc/meminfo; free -m
+          echo "=== DISK ==="; df -h / /github 2>/dev/null || df -h /
+          echo "=== OS ==="; uname -a; python3 -V
+
+      - name: Memory-heavy numpy job
+        env:
+          GIB: ${{ inputs.gib }}
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check numpy
+          python3 - <<'PY'
+          import os, time, resource
+          import numpy as np
+          gib = float(os.environ.get("GIB", "8"))
+          n = int(gib * 1024**3 // 8)
+          t0 = time.time()
+          a = np.ones(n, dtype=np.float64)
+          a *= 1.0000001
+          print(f"allocated {a.nbytes/1024**3:.2f} GiB, sum={a.sum():.6f}, fill took {time.time()-t0:.1f}s")
+          rng = np.random.default_rng(0)
+          b = rng.random((5000, 5000))
+          t = time.time()
+          c = b @ b
+          dt = time.time() - t
+          gflops = 2 * 5000**3 / dt / 1e9
+          print(f"matmul 5000x5000x5000: {dt:.2f}s, {gflops:.1f} GFLOP/s, checksum={float(c[0,0]):.6f}")
+          print(f"peak RSS: {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024**2:.2f} GiB")
+          PY
+
+      - name: 4K video render with ffmpeg
+        env:
+          DUR: ${{ inputs.dur }}
+        run: |
+          ffmpeg -hide_banner -y -f lavfi -i "testsrc2=size=3840x2160:rate=30:duration=${DUR}" \
+            -c:v libx264 -preset medium -crf 23 -pix_fmt yuv420p out4k.mp4 2>&1 | tail -3
+          ls -lh out4k.mp4
+          ffprobe -v error -show_entries stream=width,height,nb_frames,r_frame_rate,codec_name -of default=nw=1 out4k.mp4
+
+      - name: Peak memory of the whole run
+        run: |
+          echo "cgroup peak: $(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo n/a)"
+          /usr/bin/time -v true 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 4k-render
+          path: out4k.mp4
+          retention-days: 3
