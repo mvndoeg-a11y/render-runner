@@ -18,18 +18,26 @@ jobs:
 
       - name: Machine specs
         run: |
-          echo "=== CPU ==="; nproc; lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core|Socket' || true
-          echo "=== MEMORY ==="; grep -E 'MemTotal|MemAvailable|SwapTotal' /proc/meminfo; free -m
-          echo "=== DISK ==="; df -h /
-          echo "=== OS ==="; uname -a; python3 -V
-          echo "=== cgroup limit ==="; cat /sys/fs/cgroup/memory.max 2>/dev/null || echo n/a
+          {
+            echo "### Machine"
+            echo '```'
+            echo "nproc: $(nproc)"
+            lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core|Socket' || true
+            grep -E 'MemTotal|MemAvailable|SwapTotal' /proc/meminfo
+            free -m
+            df -h / | tail -1
+            uname -srm
+            python3 -V
+            echo "cgroup memory.max: $(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo n/a)"
+            echo '```'
+          } | tee specs.md
 
       - name: Memory-heavy numpy job
         env:
           GIB: ${{ inputs.gib }}
         run: |
           python3 -m pip install --quiet --disable-pip-version-check numpy
-          python3 - <<'PY'
+          python3 - <<'PY' | tee mem.md
           import os, time, resource
           import numpy as np
           gib = float(os.environ.get("GIB", "8"))
@@ -37,15 +45,17 @@ jobs:
           t0 = time.time()
           a = np.ones(n, dtype=np.float64)
           a *= 1.0000001
-          print(f"allocated {a.nbytes/1024**3:.2f} GiB, sum={a.sum():.6f}, fill took {time.time()-t0:.1f}s")
+          print("### Memory-heavy job")
+          print("```")
+          print(f"allocated: {a.nbytes/1024**3:.2f} GiB in {time.time()-t0:.1f}s, sum={a.sum():.6f}")
           rng = np.random.default_rng(0)
           b = rng.random((5000, 5000))
           t = time.time()
           c = b @ b
           dt = time.time() - t
-          gflops = 2 * 5000**3 / dt / 1e9
-          print(f"matmul 5000x5000x5000: {dt:.2f}s, {gflops:.1f} GFLOP/s, checksum={float(c[0,0]):.6f}")
-          print(f"peak RSS: {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024**2:.2f} GiB")
+          print(f"matmul 5000x5000x5000: {dt:.2f}s = {2*5000**3/dt/1e9:.1f} GFLOP/s, checksum={float(c[0,0]):.6f}")
+          print(f"peak RSS this process: {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024**2:.2f} GiB")
+          print("```")
           PY
 
       - name: Install ffmpeg
@@ -55,10 +65,19 @@ jobs:
         env:
           DUR: ${{ inputs.dur }}
         run: |
-          /usr/bin/time -v ffmpeg -hide_banner -y -f lavfi -i "testsrc2=size=3840x2160:rate=30:duration=${DUR}" \
-            -c:v libx264 -preset medium -crf 23 -pix_fmt yuv420p out4k.mp4 2>&1 | tail -20
-          ls -lh out4k.mp4
-          ffprobe -v error -show_entries stream=width,height,nb_frames,r_frame_rate,codec_name -of default=nw=1 out4k.mp4
+          {
+            echo "### 4K render"
+            echo '```'
+            /usr/bin/time -v ffmpeg -hide_banner -y -f lavfi -i "testsrc2=size=3840x2160:rate=30:duration=${DUR}" \
+              -c:v libx264 -preset medium -crf 23 -pix_fmt yuv420p out4k.mp4 2>&1 | \
+              grep -E 'frame=|video:|Maximum resident|Elapsed|User time|System time' || true
+            ls -lh out4k.mp4
+            ffprobe -v error -show_entries stream=width,height,nb_frames,r_frame_rate,codec_name -of default=nw=1 out4k.mp4
+            echo '```'
+          } | tee render.md
+
+      - name: Summary
+        run: cat specs.md mem.md render.md >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
