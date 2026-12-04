@@ -14,14 +14,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Machine specs
         run: |
           echo "=== CPU ==="; nproc; lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core|Socket' || true
           echo "=== MEMORY ==="; grep -E 'MemTotal|MemAvailable|SwapTotal' /proc/meminfo; free -m
-          echo "=== DISK ==="; df -h / /github 2>/dev/null || df -h /
+          echo "=== DISK ==="; df -h /
           echo "=== OS ==="; uname -a; python3 -V
+          echo "=== cgroup limit ==="; cat /sys/fs/cgroup/memory.max 2>/dev/null || echo n/a
 
       - name: Memory-heavy numpy job
         env:
@@ -47,19 +48,17 @@ jobs:
           print(f"peak RSS: {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024**2:.2f} GiB")
           PY
 
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
       - name: 4K video render with ffmpeg
         env:
           DUR: ${{ inputs.dur }}
         run: |
-          ffmpeg -hide_banner -y -f lavfi -i "testsrc2=size=3840x2160:rate=30:duration=${DUR}" \
-            -c:v libx264 -preset medium -crf 23 -pix_fmt yuv420p out4k.mp4 2>&1 | tail -3
+          /usr/bin/time -v ffmpeg -hide_banner -y -f lavfi -i "testsrc2=size=3840x2160:rate=30:duration=${DUR}" \
+            -c:v libx264 -preset medium -crf 23 -pix_fmt yuv420p out4k.mp4 2>&1 | tail -20
           ls -lh out4k.mp4
           ffprobe -v error -show_entries stream=width,height,nb_frames,r_frame_rate,codec_name -of default=nw=1 out4k.mp4
-
-      - name: Peak memory of the whole run
-        run: |
-          echo "cgroup peak: $(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo n/a)"
-          /usr/bin/time -v true 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         with:
